@@ -57,6 +57,7 @@ dev:
 	@PORT="$(PORT)" bash scripts/dev.sh
 
 # ── vendor: 让项目自带解释器 + lume-core 库, 不再依赖兄弟 checkout ──
+.PHONY: vendor bootstrap
 vendor:
 	@bash scripts/vendor_lume.sh --check >/dev/null 2>&1 \
 		|| bash scripts/vendor_lume.sh
