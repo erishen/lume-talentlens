@@ -29,3 +29,7 @@ __pycache__/
 #   bin/lume-core 不入库 —— 二进制体积大、无法 code review; 由 vendor 目标按需拉取。
 #   .vendor-stamp 入库 —— 记录这份 vendor 来自哪个版本(bin 版本 + lib tag), 可查可复核。
 vendor/lume/bin/
+
+# skills/: 人写/agent 写的 prompt 资产, 运行期无任何机制加载(不 glob、不注册),
+# 纯编辑器/agent 侧素材, 不入库。
+skills/
