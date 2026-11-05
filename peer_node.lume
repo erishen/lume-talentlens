@@ -1,0 +1,357 @@
+// peer_node.lume — talentlens 的 A2A peer 端点(静态节点, 不带 agent 面)
+//
+// 启动:
+//   PEER_ROOT=verify-root-2026 PEER_NAME=talentlens PEER_BIND=127.0.0.1 \
+//   PEER_PORT=18097 ~/.local/bin/lume peer_node.lume
+//
+// 端点(全部需签名; 未配 PEER_ROOT/PEER_SHARED 时整面 fail-closed):
+//   GET  /peer/health   健康与身份
+//   GET  /peer/tools    本节点能力清单
+//   POST /peer/invoke   执行本节点的 talent.* 只读能力
+//   GET  /.well-known/agent-card.json  A2A 能力卡
+//
+// 说明: 与 crm/scanner 同型 —— 背后没有 agent, 能力全部来自 data/github/
+// 快照(本机 make fetch 产出), 与主服务 app/github.lume 正交: 主服务没起
+// 时这些能力照样可用。
+//
+// 隐私纪律(比 lan 多一层): radar/people 含**真实第三方账号**。
+//   - radar: 只回 top 10(score 降序, 去重前 10 名), 每条目只留
+//     login/score/followers/hireable/top_repos 前 3(名称+star)
+//   - people: 只回 count(totals) + top followers(按 login 字典序取样 10),
+//     去掉 avatar/url 字段 —— 名单本身是公开 GitHub 数据, 但 A2A 结果
+//     会进对端 LLM 上下文, 全量 100 条既烧 token 又没必要
+import "vendor/lume-core/lib/peer.lume" as peer;
+import "app/lib/shared.lume" as sh;
+import "app/lib/analyze.lume" as gh;
+
+// ── talent.* 静态只读能力(读 data/github 快照) ─────────────────────────
+// 摘要纪律: 结果进对端 agent 的 LLM 上下文, 大名单必须截断 —— 与
+// tsm-hub 的 tsm.* 只出统计不出清单、lan.* 截 200KB 序列同口径。
+
+// 通用快照读取: 缺文件/半写时回明确错误说明, 不回 500。
+func tl_snap_read(owner) {
+  let snap = sh.load_snap(owner);
+  if (snap == null) {
+    return { ok: false, error: "快照不可读(data/github/" + owner +
+             "/snapshot.json 缺失, 先跑 make fetch)" };
+  }
+  return { ok: true, snap: snap };
+};
+
+// talent.overview: owner 的仓库聚合(KPI/语言/活跃度), 摘要级 —— 只透传
+// analyze_lite 的输出本身, 它已经是聚合视图, 不含全量仓库列表。
+func tl_overview() {
+  let owner = sh.default_owner();
+  let r = tl_snap_read(owner);
+  if (!get(r, "ok", false)) {
+    return { ok: false, error: get(r, "error", "快照不可读") };
+  }
+  let snap = get(r, "snap", {});
+  let repos = sh.active_repos(snap);
+  let a = gh.analyze_lite(repos, snap);
+  return {
+    ok: true, error: "",
+    owner: owner,
+    fetched_at: get(snap, "fetched_at", null),
+    active_repos: len(repos),
+    totals: get(a, "totals", {}),
+    languages: get(a, "languages", {}),
+    recency: get(a, "recency", {}),
+    top_by_stars: get(a, "top_by_stars", []),
+  };
+};
+
+// talent.insight: 人才信号摘要(活跃比/描述占比/平均停推天数/总星数),
+// 走 analyze.insight() 的 summary 块 —— 本来就是给 agent 用的压缩视图。
+func tl_insight() {
+  let owner = sh.default_owner();
+  let r = tl_snap_read(owner);
+  if (!get(r, "ok", false)) {
+    return { ok: false, error: get(r, "error", "快照不可读") };
+  }
+  let snap = get(r, "snap", {});
+  let repos = sh.active_repos(snap);
+  let ins = gh.insight(repos, snap);
+  return {
+    ok: true, error: "",
+    owner: owner,
+    summary: get(ins, "summary", {}),
+    top_repos: get(ins, "top_repos", []),
+  };
+};
+
+// talent.radar: 雷达高分榜 —— 只回 top 10(score 降序), 每条目裁字段。
+func tl_radar() {
+  let owner = sh.default_owner();
+  let raw = read_file("data/github/" + owner + "/radar.json");
+  if (raw == null or raw == "") {
+    return { ok: false, error: "radar 快照不存在(data/github/" + owner +
+             "/radar.json, 先跑 make radar)" };
+  }
+  let p = try(() => json(raw));
+  if (p.err != null) {
+    return { ok: false, error: "radar 快照不是合法 JSON(可能半写)" };
+  }
+  let d = p.ok;
+  let people = get(d, "people", []);
+  let n = len(people);
+  // 取 score 降序前 10。Lume 的 list 是值语义, 不能 people[i]=... 原地赋值,
+  // 所以用"每轮找未选中项里分数最高的, 追加进新列表" —— 只构建新数组。
+  let chosen = [];
+  let used = [];
+  let rounds = n;
+  if (rounds > 10) { rounds = 10; }
+  let c = 0;
+  while (c < rounds) {
+    let best = -1;
+    let best_score = -1;
+    let x = 0;
+    while (x < n) {
+      // 跳过已选中的下标(used 存的是原始下标)
+      let is_used = false;
+      let u = 0;
+      while (u < len(used)) {
+        if (get(used, u, -1) == x) { is_used = true; }
+        u = u + 1;
+      }
+      if (!is_used) {
+        let sc = int(get(get(people, x, {}), "score", 0));
+        if (sc > best_score) { best_score = sc; best = x; }
+      }
+      x = x + 1;
+    }
+    if (best < 0) { break; }
+    push(used, best);
+    let pp = get(people, best, {});
+    let tr = get(pp, "top_repos", []);
+    let tr2 = [];
+    let t2 = len(tr);
+    if (t2 > 3) { t2 = 3; }
+    let m = 0;
+    while (m < t2) {
+      let r0 = get(tr, m, {});
+      push(tr2, { name: get(r0, "name", ""), stars: get(r0, "stars", 0) });
+      m = m + 1;
+    }
+    push(chosen, {
+      login: get(pp, "login", ""),
+      score: get(pp, "score", 0),
+      followers: get(pp, "followers", 0),
+      hireable: get(pp, "hireable", false),
+      top_repos: tr2,
+    });
+    c = c + 1;
+  }
+  return {
+    ok: true, error: "",
+    owner: owner,
+    scanned_at: get(d, "scanned_at", null),
+    min_score: get(d, "min_score", 0),
+    people_total: n,
+    top: chosen,
+  };
+};
+
+// 裁剪一个人条目: 只留 login/name, 去掉 avatar/url(全量头像 URL 烧 token 无信息量)。
+func tl_slim_entry(e) {
+  return { login: get(e, "login", ""), name: get(e, "name", "") };
+};
+
+// 裁剪一侧名单: 取前 10 条并逐条 slim。
+func tl_slim_side(list) {
+  let out = [];
+  let i = 0;
+  let lim = len(list);
+  if (lim > 10) { lim = 10; }
+  while (i < lim) {
+    push(out, tl_slim_entry(get(list, i, {})));
+    i = i + 1;
+  }
+  return out;
+};
+
+// talent.people: follower/following 名册摘要 —— 只回 totals + 每侧取样 10
+// 条(按原始顺序), 去 avatar/url。
+func tl_people() {
+  let owner = sh.default_owner();
+  let raw = read_file("data/github/" + owner + "/people.json");
+  if (raw == null or raw == "") {
+    return { ok: false, error: "people 快照不存在(data/github/" + owner +
+             "/people.json, 先跑 make people)" };
+  }
+  let p = try(() => json(raw));
+  if (p.err != null) {
+    return { ok: false, error: "people 快照不是合法 JSON(可能半写)" };
+  }
+  let d = p.ok;
+  let fol = get(d, "followers", []);
+  let fng = get(d, "following", []);
+  return {
+    ok: true, error: "",
+    owner: owner,
+    totals: get(d, "totals", {}),
+    followers_sample: tl_slim_side(fol),
+    following_sample: tl_slim_side(fng),
+    note: "sample = 每侧前 10 条; 全量在 data/github/" + owner + "/people.json",
+  };
+};
+
+// 静态能力清单(与 /peer/tools、agent-card 同源)。
+func tl_static_tools() {
+  return [
+    { name: "talent.overview",
+      desc: "GitHub owner 仓库聚合: 活跃仓库数 / 语言分布 / 活跃度(recency) / star Top",
+      "when_to_use": "问『某 owner 有多少仓库、主力语言、活跃度』时用。",
+      "peer_callable": true },
+    { name: "talent.insight",
+      desc: "人才信号摘要: 活跃比 / 有描述占比 / 平均停推天数 / 总 star·fork / followers",
+      "when_to_use": "问『某 owner 的人才信号/维护质量怎么样』时用。",
+      "peer_callable": true },
+    { name: "talent.radar",
+      desc: "雷达高分榜: score 降序 Top 10(login/score/followers/代表仓库), 已裁字段",
+      "when_to_use": "问『雷达里谁分高/值得关注的人』时用。",
+      "peer_callable": true },
+    { name: "talent.people",
+      desc: "follower/following 名册摘要: 总数 + 每侧取样 10(去 avatar/url)",
+      "when_to_use": "问『star/关注过某 owner 的人里有谁』时用。",
+      "peer_callable": true },
+  ];
+};
+
+let bind_addr = env("PEER_BIND");
+if (bind_addr == null) { bind_addr = "127.0.0.1"; }
+let port_s = env("PEER_PORT");
+if (port_s == null) { port_s = "18097"; }
+
+server {
+  port = int(port_s);
+  workers = 2;
+  bind = bind_addr;
+};
+
+// 启动自检: 打出实际生效的签名模式, 配错凭据时能一眼定位。
+if (len(peer.config_warnings()) > 0) {
+  print("[peer] signature mode: " + peer.key_mode());
+  let wi = 0;
+  while (wi < len(peer.config_warnings())) {
+    print("[peer] WARN " + str(get(peer.config_warnings(), wi, "")));
+    wi = wi + 1;
+  }
+}
+
+get "/peer/health", (req) => {
+  let v = peer.verify(req, "GET", "GET " + peer.path_only(req.path));
+  if (!get(v, "ok", false)) {
+    return { ok: false, unauthorized: true, error: get(v, "error", "") };
+  }
+  return {
+    ok: true,
+    node: peer.node_info()["name"],
+    peer: get(v, "node", ""),
+    ts: int(now()),
+    mode: peer.key_mode(),
+    warnings: peer.config_warnings(),
+  };
+};
+
+get "/peer/tools", (req) => {
+  let v = peer.verify(req, "GET", "GET " + peer.path_only(req.path));
+  if (!get(v, "ok", false)) {
+    return { ok: false, unauthorized: true, error: get(v, "error", "") };
+  }
+  let st = tl_static_tools();
+  let out = [];
+  let i = 0;
+  while (i < len(st)) {
+    let d = get(st, i, {});
+    push(out, {
+      name: get(d, "name", ""),
+      "server": "talentlens",
+      desc: get(d, "desc", ""),
+      "when_to_use": get(d, "when_to_use", ""),
+      "peer_callable": true,
+      "peer_blocked_reason": "",
+    });
+    i = i + 1;
+  }
+  return {
+    ok: true,
+    node: peer.node_info()["name"],
+    summary: "GitHub 人才雷达(talentlens)。问 owner 仓库聚合/人才信号/雷达高分/关注名册时用 talent.*;" +
+             " 数据来自 data/github 快照, 默认 owner 为最近一次 fetch 的登录名。",
+    tools: out,
+    error: "",
+    agent_status: 0,
+    "static_tools": "talent.overview/talent.insight/talent.radar/talent.people 恒可用(读 data/github 快照)",
+  };
+};
+
+post "/peer/invoke", (req) => {
+  let body = str(get(req, "body", ""));
+  let v = peer.verify(req, "POST", "POST " + peer.path_only(req.path) + "\n" + body);
+  if (!get(v, "ok", false)) {
+    return { ok: false, unauthorized: true, error: get(v, "error", "") };
+  }
+  let parsed = try(() => json(body));
+  if (parsed.err != null) {
+    return { ok: false, error: "body 不是合法 JSON" };
+  }
+  let tool_name = str(get(parsed.ok, "tool", ""));
+  if (len(tool_name) == 0) {
+    return { ok: false, error: "缺少 tool 字段" };
+  }
+  // 静态能力: 只认 talent.* 前缀, 其余一律拒(本节点没有 agent 面,
+  // 没有白名单可写/执行 —— 全拒比放行安全)。
+  if (len(str_match("^talent\\.", tool_name)) > 0) {
+    // 只调被请求的那一个能力(不急评全部 4 个, 隔离单个能力崩溃)。
+    let hit = null;
+    if (tool_name == "talent.overview") { hit = tl_overview(); }
+    else if (tool_name == "talent.insight") { hit = tl_insight(); }
+    else if (tool_name == "talent.radar") { hit = tl_radar(); }
+    else if (tool_name == "talent.people") { hit = tl_people(); }
+    if (hit == null) {
+      return { ok: false, node: peer.node_info()["name"], from: get(v, "node", ""),
+               "tool": tool_name,
+               error: "未知 talent.* 能力 '" + tool_name + "'(支持: " +
+               "talent.overview/talent.insight/talent.radar/talent.people)" };
+    }
+    return {
+      ok: get(hit, "ok", false),
+      node: peer.node_info()["name"],
+      from: get(v, "node", ""),
+      "tool": tool_name,
+      result: (get(hit, "ok", false) ? hit : null),
+      "is_static": true,
+      error: get(hit, "error", ""),
+    };
+  }
+  return {
+    ok: false, denied: true, node: peer.node_info()["name"],
+    from: get(v, "node", ""), "tool": tool_name,
+    error: "本节点只开放 talent.* 只读能力, 不接受其他工具调用"
+  };
+};
+
+// A2A Agent Card(公开端点: 静态自描述, 不做验签 —— 与全集群口径一致)
+get "/.well-known/agent-card.json", (req) => {
+  let st = tl_static_tools();
+  let tools = [];
+  let i = 0;
+  while (i < len(st)) {
+    let d = get(st, i, {});
+    push(tools, { name: get(d, "name", ""), desc: get(d, "desc", ""),
+                  when_to_use: get(d, "when_to_use", "") });
+    i = i + 1;
+  }
+  let card = {
+    name: peer.node_info()["name"],
+    description: "GitHub 人才雷达(talentlens): owner 仓库聚合 / 人才信号 / " +
+                 "雷达高分榜 / 关注名册, 全部只读快照摘要。",
+    version: "1.0",
+    capabilities: { tools: tools },
+    endpoints: { invoke: "/peer/invoke", tools: "/peer/tools" },
+  };
+  return card;
+};
+
+run();
