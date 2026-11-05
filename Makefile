@@ -23,7 +23,9 @@
 # foreground (Ctrl-C stops server + watcher). `make dev` also kills whatever
 # already holds the port, so it is safe to re-run at any time.
 
-LUME    ?= $(HOME)/.local/bin/lume
+# 三个二进制变量统一指向仓内 vendor/lume-core/(make bootstrap 生成, 可复现、单独 clone 直接可跑),
+# 不再依赖兄弟 checkout 的 ../lume、../lume-core。
+LUME    ?= vendor/lume/bin/lume
 APP     := app/github.lume
 PORT    ?= 8091
 
@@ -40,7 +42,7 @@ PORT ?= 8091
 HOUR ?= 9
 MIN  ?= 0
 
-.PHONY: dev check fetch ui clean people-scan suspects unfollow score follow-worthy radar archive smoke test classify daily trending-push llm-check docker-build docker-up docker-down docker-logs docker-ps schedule-install schedule-uninstall schedule-status schedule-print purge purge-owner release
+.PHONY: dev check peer-check peer-serve fetch ui clean people-scan suspects unfollow score follow-worthy radar archive smoke test classify daily trending-push llm-check docker-build docker-up docker-down docker-logs docker-ps schedule-install schedule-uninstall schedule-status schedule-print purge purge-owner release
 
 # Boot the app on an isolated port and assert every public contract the
 # frontend/agent relies on (tears its own server down; never touches :8091).
@@ -54,6 +56,15 @@ dev:
 	@echo "== dev loop: kill :$(PORT) + rebuild + watch + run =="
 	@PORT="$(PORT)" bash scripts/dev.sh
 
+# ── vendor: 让项目自带解释器 + lume-core 库, 不再依赖兄弟 checkout ──
+vendor:
+	@bash scripts/vendor_lume.sh --check >/dev/null 2>&1 \
+		|| bash scripts/vendor_lume.sh
+
+# 强制刷新(本地 checkout 改了、或想钉到另一个 pinned release 时用):
+bootstrap:
+	@bash scripts/vendor_lume.sh
+
 # --check takes a single script; the entry transitively parse+type-checks every
 # module it imports (lib/*), so checking $(APP) covers the whole app.
 check:
@@ -61,6 +72,35 @@ check:
 	$(LUME) --check $(APP)
 	@echo "== runtime sanity (constructs the app relies on) =="
 	$(LUME) app/sanity.lume
+
+# ---- A2A peer 面(静态节点: talent.* 只读快照能力, 不带 agent 面) ----
+# 详见 peer_node.lume。peer-check 用仓内 vendor/lume-core(与本地 lib 同源)。
+LUME_REPO_BIN ?= vendor/lume/bin/lume
+LUME_SERVER ?= vendor/lume/bin/lume
+PEER_PORT_RUN ?= $(shell grep -E '^PEER_PORT=' .env 2>/dev/null | cut -d= -f2 | head -1)
+ifeq ($(strip $(PEER_PORT_RUN)),)
+PEER_PORT_RUN := 18109
+endif
+
+peer-check:
+	@if [ -x "$(LUME_REPO_BIN)" ]; then $(LUME_REPO_BIN) --check peer_node.lume; \
+	 else $(LUME) --check peer_node.lume; fi
+
+# 后台起本节点 peer 端点。PEER_* 从 .env 取; 日志落 .runtime/。
+# 必须用完整 Lume server ($(LUME_SERVER), 与 lan 的 LUME_REPO_BIN 同型) ——
+# ~/.local/bin/lume 是 agent-httpd 版, 只出静态面 + MCP, 不认识 /peer/* 路由。
+# 起完需在 lume-a2a 的 fleet 里加 talentlens=127.0.0.1:$(PEER_PORT_RUN)。
+peer-serve: peer-check
+	@if [ ! -x "$(LUME_SERVER)" ]; then \
+	  echo "✗ 找不到 $(LUME_SERVER) —— 先 cd ../lume && make" >&2; exit 1; fi
+	@mkdir -p .runtime
+	@if pgrep -f "lume peer_node.lume" >/dev/null 2>&1 && lsof -tiTCP:$(PEER_PORT_RUN) -sTCP:LISTEN >/dev/null 2>&1; then \
+	  echo "  talentlens peer 已在 :$(PEER_PORT_RUN) 运行"; \
+	 else \
+	  set -a; . ./.env; set +a; \
+	  PEER_BIND=$${PEER_BIND:-127.0.0.1} PEER_PORT=$(PEER_PORT_RUN) $(LUME_SERVER) peer_node.lume > .runtime/peer_node.log 2>&1 & \
+	  echo "  已启动 talentlens peer :$(PEER_PORT_RUN) → .runtime/peer_node.log"; \
+	  sleep 1; tail -3 .runtime/peer_node.log; fi
 
 fetch:
 	@echo "== fetching GitHub snapshot (owner: $(or $(OWNER),from .env / last_owner)) =="
