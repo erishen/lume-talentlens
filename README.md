@@ -510,6 +510,9 @@ by money pattern. Offline — reads only `radar.json` + `people.json` (needs
 `data/github/<owner>/archive.md` (gitignored, personal); override with
 `OUT=/path/to/file.md make archive`.
 
+## Related Articles
+- [A Local GitHub Talent Dashboard Powered by the Lume DSL](https://erishen.cn/lume_talentlens-en/)
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

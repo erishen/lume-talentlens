@@ -273,3 +273,6 @@ launchctl kickstart -k gui/$(id -u)/com.lume-talentlens.trending-push  # 立刻�
 ## 许可证
 
 MIT —— 见 [LICENSE](LICENSE)。
+
+## 相关文章
+- [Lume DSL 驱动的本地 GitHub 人才看板](https://erishen.cn/lume_talentlens/)
