@@ -42,7 +42,7 @@ PORT ?= 8091
 HOUR ?= 9
 MIN  ?= 0
 
-.PHONY: dev check peer-check peer-serve fetch ui clean people-scan suspects unfollow score follow-worthy radar archive smoke test classify daily trending-push llm-check docker-build docker-up docker-down docker-logs docker-ps schedule-install schedule-uninstall schedule-status schedule-print purge purge-owner release
+.PHONY: dev check peer-check peer-serve fetch ui clean people-scan suspects unfollow score follow-worthy radar archive smoke test test-backend classify daily trending-push llm-check docker-build docker-up docker-down docker-logs docker-ps schedule-install schedule-uninstall schedule-status schedule-print purge purge-owner release
 
 # Boot the app on an isolated port and assert every public contract the
 # frontend/agent relies on (tears its own server down; never touches :8091).
@@ -309,7 +309,7 @@ clean:
 # (tests/trending_guard.lume), the github.com/trending HTML scraper
 # (tests/trending_html_guard.lume), and the timeline history store + health
 # mirror (tests/history_guard.lume).
-test:
+test-backend:
 	@echo "== lume guard unit tests =="
 	@out=$$($(LUME) tests/shared_guard.lume 2>&1); echo "$$out"; echo "$$out" | grep -q '^PASS ' || exit 1; echo "$$out" | grep -q 'GUARD TESTS FAILED' && exit 1 || true
 	@out=$$($(LUME) tests/live_guard.lume 2>&1); echo "$$out"; echo "$$out" | grep -q '^PASS ' || exit 1; echo "$$out" | grep -q 'GUARD TESTS FAILED' && exit 1 || true
@@ -322,6 +322,8 @@ test:
 	@python3 scripts/suspects-selftest.py
 	@echo "== webhook push (notify/trending-push) selftest =="
 	@python3 scripts/notify-selftest.py
+
+test: test-backend
 	@echo "== frontend unit tests =="
 	cd frontend && pnpm test
 
