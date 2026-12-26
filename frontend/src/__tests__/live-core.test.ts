@@ -70,9 +70,13 @@ describe("toView", () => {
   });
 
   it("derives recency from push date and push_month", () => {
-    const v = toView(sampleRepo({ pushed_at: "2026-08-20T00:00:00Z" }));
+    // Use a date relative to now so the bucket never drifts as wall-clock time
+    // moves on. A hard-coded ISO date made this go flaky: 2026-08-20 slipped
+    // past the 90-day "active" window and started asserting "recent".
+    const pushedAt = new Date(Date.now() - 10 * 86_400_000).toISOString();
+    const v = toView(sampleRepo({ pushed_at: pushedAt }));
     expect(v.recency).toBe("active");
-    expect(v.push_month).toBe("2026-08");
+    expect(v.push_month).toBe(pushedAt.slice(0, 7));
     expect(v.days_since_push).toBeGreaterThan(0);
   });
 
