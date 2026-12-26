@@ -42,6 +42,9 @@ jobs:
           printf 'erishen\n' > data/github/last_owner
           LUME=/tmp/lume/bin/lume make check
 
+      - name: Backend guards + selftests (.lume + python)
+        run: LUME=/tmp/lume/bin/lume make test-backend
+
       - name: Frontend unit tests + typecheck
         working-directory: frontend
         run: |
