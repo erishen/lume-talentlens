@@ -254,6 +254,9 @@ def send_text(content: str, url: str | None = None, secret: str | None = None,
     if kw and kw not in content:
         content = f"【{kw}】{content}"
 
+    if not content.startswith("【内容·投资】"):
+        content = "【内容·投资】" + content
+
     url = _signed_url(url, secret)
     payload = json.dumps({"msgtype": "text", "text": {"content": content}},
                          ensure_ascii=False).encode("utf-8")
