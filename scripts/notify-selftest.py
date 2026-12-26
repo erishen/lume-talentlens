@@ -160,8 +160,11 @@ check("send_text without url -> fail", ok is False)
 srv, hook = start_server([(200, '{"errcode":0}')])
 ok, msg = notify.send_text("每日摘要", url=hook, secret="", keyword="GitHub", retries=1)
 body = json.loads(srv.bodies[0])
+# send_text now wraps the body with the business tag 【内容·投资】 as the
+# outermost prefix, so the keyword sits directly before the body — assert that
+# adjacency instead of a strict startswith (which the outer tag would break).
 check("send_text prepends missing keyword",
-      body["text"]["content"].startswith("【GitHub】") and "每日摘要" in body["text"]["content"])
+      "【GitHub】每日摘要" in body["text"]["content"])
 # keyword already present in body -> not duplicated
 srv, hook = start_server([(200, '{"errcode":0}')])
 ok, msg = notify.send_text("【GitHub】每日摘要", url=hook, secret="", keyword="GitHub", retries=1)
